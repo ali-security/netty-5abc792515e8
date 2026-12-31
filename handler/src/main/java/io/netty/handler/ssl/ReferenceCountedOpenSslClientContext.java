@@ -22,6 +22,7 @@ import io.netty.util.internal.EmptyArrays;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SNIServerName;
+import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509ExtendedTrustManager;
@@ -29,6 +30,7 @@ import javax.net.ssl.X509TrustManager;
 import javax.security.auth.x500.X500Principal;
 import java.security.KeyStore;
 import java.security.PrivateKey;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.HashSet;
 import java.util.List;
@@ -215,7 +217,8 @@ public final class ReferenceCountedOpenSslClientContext extends ReferenceCounted
         }
     }
 
-    private static final class TrustManagerVerifyCallback extends AbstractCertificateVerifier {
+    // Package-private for testing.
+    static final class TrustManagerVerifyCallback extends AbstractCertificateVerifier {
         private final X509TrustManager manager;
 
         TrustManagerVerifyCallback(Map<Long, ReferenceCountedOpenSslEngine> engines, X509TrustManager manager) {
@@ -227,6 +230,26 @@ public final class ReferenceCountedOpenSslClientContext extends ReferenceCounted
         void verify(ReferenceCountedOpenSslEngine engine, X509Certificate[] peerCerts, String auth)
                 throws Exception {
             manager.checkServerTrusted(peerCerts, auth);
+            // The X509TrustManager has no access to the engine and so can not do the endpoint identification itself.
+            // Do it here if it is configured, otherwise the hostname of the peer would never be verified.
+            checkEndpointIdentity(engine, peerCerts);
+        }
+
+        private static void checkEndpointIdentity(SSLEngine engine, X509Certificate[] peerCerts)
+                throws CertificateException {
+            // Read the algorithm from the engine as it may have been changed via SSLEngine.setSSLParameters(...).
+            String identityAlg = engine.getSSLParameters().getEndpointIdentificationAlgorithm();
+            if (identityAlg == null || identityAlg.isEmpty()) {
+                return;
+            }
+            String hostname = engine.getPeerHost();
+            if (hostname == null) {
+                return;
+            }
+            if (peerCerts == null || peerCerts.length == 0) {
+                throw new CertificateException("No peer certificate to verify hostname " + hostname + " against");
+            }
+            HostnameChecker.checkIdentity(hostname, peerCerts[0]);
         }
     }
 
